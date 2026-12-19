@@ -325,9 +325,13 @@ class Engine:
         docs = self.s.p("library", "docs")
         docs.mkdir(parents=True, exist_ok=True)
         env = {"SOCRATES_DOCS": str(docs), "SOCRATES_DOCS_CMD": DOCS_CMD}
+        prompt += prompts.docs_tool(DOCS_CMD, str(docs))
+        context = self.s.p("context")
+        if self.s.state.get("context") and context.is_dir():
+            env["SOCRATES_CONTEXT"] = str(context)
+            prompt += prompts.context_note(str(context), phase)
         timeout = self.settings.get("research_timeout_s") if phase == "research" else None
-        return Task(phase, prompt + prompts.docs_tool(DOCS_CMD, str(docs)), cwd or self.s.root,
-                    expected, log, fallback, env, timeout)
+        return Task(phase, prompt, cwd or self.s.root, expected, log, fallback, env, timeout)
 
     def fetch_docs(self) -> None:
         """Download sources from the library that are not stored yet (no agent cost)."""

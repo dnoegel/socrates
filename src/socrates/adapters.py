@@ -174,6 +174,8 @@ class ClaudeAdapter(Adapter):
             tools += f",Bash({task.env['SOCRATES_DOCS_CMD']}:*)"
         if task.env.get("SOCRATES_DOCS"):
             tools += f",Read({task.env['SOCRATES_DOCS']}/**)"
+        if task.env.get("SOCRATES_CONTEXT"):
+            tools += f",Read({task.env['SOCRATES_CONTEXT']}/**)"
         cmd = [
             self.profile.binary, "-p", task.prompt,
             "--model", self.expert.model,

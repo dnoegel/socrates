@@ -14,6 +14,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .adapters import clean_env
+from .context import snapshot
 from .config import Registry, load_registry
 from .engine import Engine, Session, format_tokens
 
@@ -118,6 +119,10 @@ def new(
     budget: Optional[float] = typer.Option(None, "--budget", "-b", help="USD limit for priced calls."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Accept the proposed panel without asking."),
     no_run: bool = typer.Option(False, "--no-run", help="Stop after framing and panel choice."),
+    context: Optional[list[Path]] = typer.Option(
+        None, "--context", "-c",
+        help="Existing work to build on: a file, folder or whole project (repeatable). "
+             "Without it the panel researches from scratch."),
     cli: Optional[list[str]] = CliOpt,
     registry: Optional[Path] = RegistryOpt,
 ):
@@ -126,6 +131,9 @@ def new(
         problem = file.read_text()
     if not problem:
         raise typer.BadParameter("Give the problem as text or with --file.")
+    for path in context or []:
+        if not path.expanduser().exists():
+            raise typer.BadParameter(f"Context path does not exist: {path}")
     reg = load_registry(registry)
     st = reg.settings
     settings = {
@@ -141,6 +149,15 @@ def new(
     reg.expert(settings["moderator"])
     session = Session.create(sessions_dir(), problem, settings)
     console.print(f"Session: {session.root}")
+    if context:
+        summary = snapshot(context, session.p("context"))
+        session.state["context"] = summary
+        session.save()
+        skipped = f", {summary['skipped']} skipped (see context/MANIFEST.md)" if summary["skipped"] else ""
+        console.print(f"Mode: building on existing work, {summary['files']} files "
+                      f"({summary['bytes'] / 1e6:.1f} MB) copied to context/{skipped}")
+    else:
+        console.print("Mode: research from scratch (no --context given)")
     engine = Engine(session, reg, console)
     try:
         with engine.live_status():

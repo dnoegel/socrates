@@ -79,12 +79,29 @@ uv run socrates run                                      # resume the latest ses
 uv run socrates sessions
 ```
 
+### From scratch or building on existing work
+
+By default the panel researches from scratch: the experts only see your request. That is
+useful when you want an unbiased view. To build on what you already have, pass it with
+`--context` (repeatable): files, folders or a whole project.
+
+```bash
+uv run socrates new -f problem.md --context ../my-project --context notes/measurements.md
+```
+
+Socrates copies a read only snapshot into `<session>/context/` (git projects via
+`git ls-files`, so `.gitignore` applies; files over 2 MB and anything beyond 200 MB in total
+are skipped and listed in `context/MANIFEST.md`). The moderator then frames the problem as
+the next step from that work, the experts research only what it leaves open and check its
+assumptions against the literature, and proposals reuse what is already built or measured.
+
 Finished steps are skipped on resume, so an interrupted or failed session continues where it
 stopped.
 
 ## Session folder
 
 ```
+context/                     snapshot of --context (MANIFEST.md lists it)
 request.md  problem.md  panel.json  notes.md  ledger.md  solution.md
 research/<expert>.md, <expert>.sources.jsonl
 library/index.md, sources.jsonl, additions/

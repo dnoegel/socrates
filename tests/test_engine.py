@@ -253,3 +253,46 @@ def test_opencode_counts_subagent_sessions(reg, tmp_path, monkeypatch):
     sub_cost, sub_tok = ad.subagent_usage(ad._sub_sessions, task)
     assert abs(cost + sub_cost - 0.85) < 1e-9
     assert sub_tok["input"] == 150 and sub_tok["output"] == 15
+
+
+def test_context_snapshot_respects_gitignore_and_limits(tmp_path):
+    import subprocess
+    from socrates.context import MAX_FILE, snapshot
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "model.py").write_text("print(1)")
+    (proj / ".gitignore").write_text("data/\n")
+    (proj / "data").mkdir()
+    (proj / "data" / "x.bin").write_text("ignored")
+    (proj / "big.npy").write_bytes(b"0" * (MAX_FILE + 1))
+    subprocess.run(["git", "init", "-q", str(proj)], check=True)
+    notes = tmp_path / "notes.md"
+    notes.write_text("measured: IoU 0.84")
+    plain = tmp_path / "plain"
+    (plain / "node_modules").mkdir(parents=True)
+    (plain / "node_modules" / "dep.js").write_text("x")
+    (plain / "a.txt").write_text("a")
+
+    out = tmp_path / "ctx"
+    summary = snapshot([proj, notes, plain], out)
+    assert (out / "proj" / "src" / "model.py").exists()
+    assert not (out / "proj" / "data").exists() and not (out / "proj" / "big.npy").exists()
+    assert (out / "notes.md").read_text() == "measured: IoU 0.84"
+    assert (out / "plain" / "a.txt").exists() and not (out / "plain" / "node_modules").exists()
+    assert summary["skipped"] == 1
+    manifest = (out / "MANIFEST.md").read_text()
+    assert "big.npy" in manifest and "git ls-files" in manifest and "folder walk" in manifest
+
+
+def test_context_reaches_prompts_and_permissions(tmp_path, reg):
+    from socrates.context import snapshot
+    s, eng = start(tmp_path, reg)
+    assert "SOCRATES_CONTEXT" not in eng.task("research", "x", s.root / "o.md").env  # from scratch
+    (tmp_path / "prior.md").write_text("prototype exists")
+    s.state["context"] = snapshot([tmp_path / "prior.md"], s.p("context"))
+    t = eng.task("research", "x", s.root / "o.md")
+    assert t.env["SOCRATES_CONTEXT"] == str(s.p("context"))
+    assert "MANIFEST.md" in t.prompt and "Do not research again" in t.prompt
+    assert "Existing work" in eng.task("frame", "x", s.root / "o.md").prompt
+    claude = ClaudeAdapter(reg.expert("a"), CliProfile("claude", "claude", "claude")).command(t)
+    assert f"Read({s.p('context')}/**)" in claude[claude.index("--allowedTools") + 1]

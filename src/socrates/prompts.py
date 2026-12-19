@@ -57,6 +57,29 @@ yourself. Documents already in the store are listed in {docs}/index.jsonl (field
 text); check it first."""
 
 
+def context_note(context: str, phase: str) -> str:
+    """Appended to every task when the user gave existing work (socrates new --context)."""
+    focus = {
+        "frame": "Summarize the existing work in a section 'Existing work' of problem.md: what "
+                 "exists, what it already measured or decided, and what it leaves open. Point to "
+                 "the files that matter. Frame the problem as the next step from there, not from zero.",
+        "research": "Read the relevant parts before you search. Do not research again what the "
+                    "existing work already settles. Spend your time on what it leaves open, and "
+                    "check its assumptions, methods and numbers against the literature: say "
+                    "explicitly where prior art supports it and where it contradicts it.",
+        "propose": "Your proposal is the next step for this existing work. Reuse what works, name "
+                   "what you would change and why, and do not plan work that is already done. "
+                   "Measured results in the context outrank claims from papers unless you can "
+                   "show why the measurement does not transfer.",
+    }.get(phase, "Judge everything against the existing work: plans that ignore what it already "
+                 "built or measured are weaker for it.")
+    return f"""
+
+Existing work: the user gave this session a read only snapshot of existing work (code,
+prototypes, notes, measurements) in {context}. Start with {context}/MANIFEST.md.
+Never modify files there. {focus}"""
+
+
 def frame(request: str) -> str:
     return f"""{COMMON}
 

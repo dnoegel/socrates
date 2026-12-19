@@ -45,10 +45,12 @@ A CLI that lets a panel of AI agents (from different model families) research a 
   Rationale: votes alone reward popularity; the veto keeps the decision honest.
 - Decision: a shared document store (`library/docs/`) downloads each source once, keeps the original and a text version, and is offered to agents as `socrates docs get <url>`.
   Rationale: agents should not each fetch and parse the same PDFs; the originals stay on disk for the user.
-- Decision: research calls get a separate, longer timeout (60 min) and a time budget in the prompt (about 30 min, write early, stop when saturated, no sub-agents).
+- Decision: research calls get a separate, longer timeout (60 min) and a time budget in the prompt (about 30 min, write early, stop when saturated). Sub-agents are allowed; the time budget covers them and their cost is counted.
   Rationale: without a stop rule, flagship models researched until the timeout and some never wrote a file.
 - Decision: the moderator does not take part in the debate. It frames the problem, proposes the panel, writes round summaries and the final synthesis.
   Rationale: avoids the judge favouring its own proposal.
+- Decision: research from scratch is the default; existing work is given explicitly with `socrates new --context <path>` (files, folders, whole projects) and copied as a read only snapshot into `context/`.
+  Rationale: sometimes an unbiased fresh look is the point, sometimes the panel should build on measured results instead of rederiving them. A snapshot keeps all agents on the same state and protects the originals.
 
 ## Non-Goals
 

@@ -190,9 +190,10 @@ def run(
 
 
 @app.command()
-def status(session: Optional[str] = typer.Argument(None)):
+def status(session: Optional[str] = typer.Argument(None), registry: Optional[Path] = RegistryOpt):
     """Show the state of a session."""
     s = find_session(session)
+    reg = load_registry(registry)
     st = s.state
     console.print(f"[bold]{s.root.name}[/]  status: {st.get('status')}  rounds: {st.get('rounds_done')}"
                   f"/{st.get('max_rounds')}  budget: ${st.get('cost_usd', 0):.2f} of ${st.get('budget_usd')}")
@@ -213,22 +214,28 @@ def status(session: Optional[str] = typer.Argument(None)):
             table.add_column(col, justify="left" if col in ("expert", "tokens") else "right")
         per: dict[str, dict] = {}
         for c in calls:
-            u = per.setdefault(c["expert"], {"calls": 0, "s": 0.0, "cost": None, "notional": None,
+            u = per.setdefault(c["expert"], {"calls": 0, "s": 0.0, "cost": None, "notional": None, "missing": 0,
                                              "tok": {"input": 0, "cached": 0, "output": 0, "reasoning": 0}})
             u["calls"] += 1
             u["s"] += c.get("duration_s") or 0
             for key, field in (("cost", "cost_usd"), ("notional", "notional_cost_usd")):
                 if c.get(field) is not None:
                     u[key] = (u[key] or 0) + c[field]
+            if c.get("cost_usd") is None and c.get("notional_cost_usd") is None:
+                u["missing"] += 1
             for k, v in (c.get("tokens") or {}).items():
                 u["tok"][k] = u["tok"].get(k, 0) + v
         for name, u in per.items():
-            if u["cost"] is not None:
-                cost = f"${u['cost']:.2f}"
-            elif u["notional"] is not None:
-                cost = f"subscription (~${u['notional']:.2f} list)"
-            else:
+            tier = reg.experts[name].cost if name in reg.experts else "unknown"
+            if tier == "subscription":
                 cost = "subscription"
+                if u["notional"]:
+                    cost += f" (~${u['notional']:.2f} list)"
+            else:
+                parts = [f"${u['cost']:.2f}"] if u["cost"] is not None else []
+                if u["missing"]:  # e.g. a timeout in an older version lost the price
+                    parts.append(f"{u['missing']} call(s) not reported")
+                cost = " + ".join(parts) or "not reported"
             tokens = format_tokens(u["tok"]) if any(u["tok"].values()) else "-"
             table.add_row(name, str(u["calls"]), f"{u['s'] / 60:.1f} min", tokens, cost)
         console.print(table)

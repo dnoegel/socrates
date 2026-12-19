@@ -17,6 +17,7 @@ from .adapters import clean_env, kill_running
 from .context import snapshot
 from .config import Registry, load_registry
 from .engine import Engine, Session, format_tokens
+from . import runner
 
 app = typer.Typer(help="Socrates: let a panel of AI agents research and debate a hard problem.",
                   no_args_is_help=True, add_completion=False)
@@ -96,6 +97,12 @@ def choose_panel(engine: Engine, reg: Registry, experts: str | None, yes: bool) 
     engine.set_panel(panel)
 
 
+def detach_run(s: Session) -> None:
+    runner.start(s.root)
+    console.print(f"Running in the background. Follow with: tail -f {s.root / runner.LOG}\n"
+                  f"Stop with: socrates stop {s.root.name}")
+
+
 def stopped(engine: Engine) -> None:
     n = kill_running()
     console.print(f"\n[yellow]Stopped[/] ({n} running agent(s) ended). "
@@ -104,6 +111,9 @@ def stopped(engine: Engine) -> None:
 
 
 def run_engine(engine: Engine) -> None:
+    lock = runner.claim(engine.s.root)
+    if lock is None:
+        raise typer.BadParameter("This session is already running. Stop it first with: socrates stop")
     try:
         with engine.live_status():
             solution = engine.run()
@@ -111,7 +121,11 @@ def run_engine(engine: Engine) -> None:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(1)
     except KeyboardInterrupt:
+        engine.s.state["status"] = "stopped"
+        engine.s.save()
         stopped(engine)
+    finally:
+        runner.release(engine.s.root, lock)
     state = engine.s.state
     console.rule("Done")
     console.print(f"Solution: {solution}")
@@ -128,6 +142,7 @@ def new(
     budget: Optional[float] = typer.Option(None, "--budget", "-b", help="USD limit for priced calls."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Accept the proposed panel without asking."),
     no_run: bool = typer.Option(False, "--no-run", help="Stop after framing and panel choice."),
+    detach: bool = typer.Option(False, "--detach", "-d", help="Run in the background after the panel is set."),
     context: Optional[list[Path]] = typer.Option(
         None, "--context", "-c",
         help="Existing work to build on: a file, folder or whole project (repeatable). "
@@ -153,6 +168,7 @@ def new(
         "research_timeout_s": st.research_timeout_s,
         "parallel": st.parallel,
         "cli_profiles": parse_cli_profiles(cli),
+        "registry": str(registry.resolve()) if registry else None,
     }
     reg.use_profiles(settings["cli_profiles"])
     reg.expert(settings["moderator"])
@@ -181,6 +197,9 @@ def new(
     if no_run:
         console.print(f"Continue with: socrates run {session.root.name}")
         return
+    if detach:
+        detach_run(session)
+        return
     run_engine(engine)
 
 
@@ -191,10 +210,14 @@ def run(
     max_rounds: Optional[int] = typer.Option(None, "--max-rounds", "-r"),
     budget: Optional[float] = typer.Option(None, "--budget", "-b"),
     yes: bool = typer.Option(False, "--yes", "-y"),
+    detach: bool = typer.Option(False, "--detach", "-d", help="Run in the background after the panel is set."),
     cli: Optional[list[str]] = CliOpt,
     registry: Optional[Path] = RegistryOpt,
 ):
     """Run or resume a session. Finished steps are skipped."""
+    if runner.is_running(find_session(session).root):
+        raise typer.BadParameter("This session is already running in the background. "
+                                 "Stop it first with: socrates stop")
     reg = load_registry(registry)
     s = find_session(session)
     if cli:
@@ -214,6 +237,12 @@ def run(
         choose_panel(engine, reg, experts, yes)
     else:
         show_panel(reg, s.state["panel"])
+    if registry:
+        s.state["registry"] = str(registry.resolve())
+        s.save()
+    if detach:
+        detach_run(s)
+        return
     run_engine(engine)
 
 
@@ -282,9 +311,9 @@ def note(text: str, session: Optional[str] = typer.Option(None, "--session", "-s
     console.print(f"Added to {s.p('notes.md')}")
 
 
-@app.command()
+@app.command(hidden=True)
 def sessions():
-    """List sessions."""
+    """List sessions (old name of `list`)."""
     base = sessions_dir()
     for p in sorted(base.glob("*")):
         if (p / "state.json").exists():
@@ -379,3 +408,35 @@ def models_check(registry: Optional[Path] = RegistryOpt):
         console.print(f"{e.name:16} {e.model:45} {status}")
     if problems:
         raise typer.Exit(1)
+
+
+@app.command("_runner", hidden=True)
+def runner_cmd(session: Path):
+    """Internal: body of the background process of a session."""
+    raise typer.Exit(runner.serve(session.resolve()))
+
+
+@app.command()
+def stop(session: Optional[str] = typer.Argument(None, help="Session folder or name (default: latest).")):
+    """Stop a running session and all its agents."""
+    s = find_session(session)
+    if runner.stop(s.root):
+        console.print(f"Stopped {s.root.name}. Resume with: socrates run {s.root.name}")
+    else:
+        console.print(f"{s.root.name} is not running.")
+
+
+@app.command("list")
+def list_cmd():
+    """List sessions, running ones first."""
+    rows = runner.list_sessions(sessions_dir())
+    if not rows:
+        console.print("No sessions yet.")
+        return
+    table = Table()
+    for col in ("session", "state", "cost", "request"):
+        table.add_column(col)
+    for r in sorted(rows, key=lambda r: not r["running"]):
+        state = f"[green]running[/]" if r["running"] else r["status"]
+        table.add_row(r["name"], state, f"${r['cost_usd']:.2f}", r["title"][:60])
+    console.print(table)

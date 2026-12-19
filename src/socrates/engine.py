@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import random
 import re
 import shlex
@@ -307,6 +308,13 @@ class Engine:
                                    ensure_ascii=False) + "\n")
         return line
 
+    def poll_status(self) -> None:
+        """Record status changes of all running agents (used when there is no live view)."""
+        with self._running_lock:
+            items = list(self.running.items())
+        for key, (task, _) in items:
+            self.agent_status(key.split(":")[0], task)
+
     def content_summary(self, task: Task) -> str:
         """What the agent has produced so far, from its own files: sources and headings."""
         parts = []
@@ -412,6 +420,8 @@ class Engine:
 
     def fetch_docs(self) -> None:
         """Download sources from the library that are not stored yet (no agent cost)."""
+        if os.environ.get("SOCRATES_NO_DOCS"):
+            return
         try:
             ok, tried = fetch_library_docs(self.s.p("library"))
         except Exception as exc:  # a failing download must never stop the debate

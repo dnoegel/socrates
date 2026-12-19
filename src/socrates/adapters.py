@@ -345,6 +345,8 @@ class FakeAdapter(Adapter):
     """Deterministic stand-in for tests: writes plausible files, costs nothing."""
 
     def run(self, task: Task, timeout_s: int) -> CallResult:
+        if os.environ.get("SOCRATES_FAKE_DELAY"):  # lets tests stop a run midway
+            time.sleep(float(os.environ["SOCRATES_FAKE_DELAY"]))
         task.expected.parent.mkdir(parents=True, exist_ok=True)
         name = self.expert.name
         if task.expected.suffix == ".json":

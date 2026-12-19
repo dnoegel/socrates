@@ -373,3 +373,67 @@ def test_every_call_asks_for_a_status_line(tmp_path, reg):
     s, eng = start(tmp_path, reg, factory=lambda e, r, c: Spy(e, r.cli_for(e)))
     eng.research()
     assert seen and all(".status/" in p for p in seen)
+
+
+def _bg_session(tmp_path, reg_path, panel=True):
+    s = Session.create(tmp_path / "sessions", "Wie lösen wir X?", {
+        "moderator": "mod", "max_rounds": 1, "budget_usd": 1.0, "timeout_s": 10,
+        "research_timeout_s": 20, "parallel": 4, "registry": str(reg_path)})
+    if panel:
+        s.state["panel"] = [{"name": n, "role": "r"} for n in ("a", "b", "c")]
+        s.save()
+    return s
+
+
+def _wait(pred, timeout=30):
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_background_runner_finishes_session(tmp_path, monkeypatch):
+    from socrates import runner
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SOCRATES_NO_DOCS", "1")
+    reg_path = tmp_path / "reg.yaml"
+    reg_path.write_text(yaml.safe_dump(REGISTRY))
+    s = _bg_session(tmp_path, reg_path)
+    assert runner.start(s.root, cwd=tmp_path)
+    assert _wait(lambda: not runner.is_running(s.root))
+    info = runner.session_info(s.root)
+    assert info["status"] == "done", (s.root / "runner.log").read_text()
+    assert (s.root / "solution.md").exists() and not (s.root / "runner.pid").exists()
+    assert runner.list_sessions(tmp_path / "sessions")[0]["name"] == s.root.name
+
+
+def test_background_runner_waits_for_panel(tmp_path, monkeypatch):
+    from socrates import runner
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SOCRATES_NO_DOCS", "1")
+    reg_path = tmp_path / "reg.yaml"
+    reg_path.write_text(yaml.safe_dump(REGISTRY))
+    s = _bg_session(tmp_path, reg_path, panel=False)
+    runner.start(s.root, cwd=tmp_path)
+    assert _wait(lambda: not runner.is_running(s.root))
+    state = json.loads((s.root / "state.json").read_text())
+    assert state["status"] == "awaiting_panel" and len(state["panel_proposal"]["panel"]) >= 2
+
+
+def test_stop_ends_background_run(tmp_path, monkeypatch):
+    from socrates import runner
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SOCRATES_NO_DOCS", "1")
+    monkeypatch.setenv("SOCRATES_FAKE_DELAY", "2")
+    reg_path = tmp_path / "reg.yaml"
+    reg_path.write_text(yaml.safe_dump(REGISTRY))
+    s = _bg_session(tmp_path, reg_path)
+    runner.start(s.root, cwd=tmp_path)
+    assert runner.is_running(s.root)
+    assert not runner.start(s.root, cwd=tmp_path)  # a second start attaches instead
+    assert runner.stop(s.root)
+    assert not runner.is_running(s.root)
+    assert runner.session_info(s.root)["status"] == "stopped", (s.root / "runner.log").read_text()

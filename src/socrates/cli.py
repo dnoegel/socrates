@@ -1,0 +1,346 @@
+"""Command line interface."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from .adapters import clean_env
+from .config import Registry, load_registry
+from .engine import Engine, Session, format_tokens
+
+app = typer.Typer(help="Socrates: let a panel of AI agents research and debate a hard problem.",
+                  no_args_is_help=True, add_completion=False)
+models_app = typer.Typer(help="Inspect the model registry.", invoke_without_command=True)
+app.add_typer(models_app, name="models")
+docs_app = typer.Typer(help="Shared document store of a session.")
+app.add_typer(docs_app, name="docs")
+console = Console()
+
+RegistryOpt = typer.Option(None, "--registry", help="Use another registry file.")
+CliOpt = typer.Option(None, "--cli", help="Use another cli profile, e.g. claude=claude-private.")
+
+
+def parse_cli_profiles(values: list[str] | None) -> dict[str, str]:
+    out = {}
+    for v in values or []:
+        slot, _, profile = v.partition("=")
+        if not profile:
+            raise typer.BadParameter(f"--cli expects slot=profile, got '{v}'")
+        out[slot.strip()] = profile.strip()
+    return out
+
+
+def sessions_dir() -> Path:
+    return Path(os.environ.get("SOCRATES_SESSIONS", "sessions")).resolve()
+
+
+def find_session(name: str | None) -> Session:
+    base = sessions_dir()
+    if name:
+        path = Path(name)
+        if not path.exists():
+            path = base / name
+        if not (path / "state.json").exists():
+            raise typer.BadParameter(f"No session at {path}")
+        return Session(path)
+    candidates = sorted(p for p in base.glob("*") if (p / "state.json").exists())
+    if not candidates:
+        raise typer.BadParameter(f"No sessions in {base}. Start one with: socrates new \"...\"")
+    return Session(candidates[-1])
+
+
+def show_panel(reg: Registry, panel: list[dict], reasoning: str = "") -> None:
+    table = Table(title="Panel")
+    for col in ("expert", "model", "via", "cost", "role"):
+        table.add_column(col)
+    for m in panel:
+        e = reg.expert(m["name"])
+        table.add_row(e.name, e.model, e.cli, e.cost, m.get("role", ""))
+    console.print(table)
+    if reasoning:
+        console.print(f"[dim]{reasoning}[/]")
+    families = [reg.expert(m["name"]).family for m in panel]
+    if len(set(families)) < len(families):
+        console.print("[yellow]Note: several experts share a model family; they tend to agree too easily.[/]")
+
+
+def choose_panel(engine: Engine, reg: Registry, experts: str | None, yes: bool) -> None:
+    if experts:
+        panel = [{"name": n, "role": "general expert"} for n in reg.resolve_panel(experts)]
+        reasoning = "Chosen by the user."
+    else:
+        with engine.live_status():
+            panel, reasoning = engine.propose_panel()
+    show_panel(reg, panel, reasoning)
+    while not yes:
+        answer = typer.prompt("Enter to accept, or a preset / comma separated experts", default="",
+                              show_default=False).strip()
+        if not answer:
+            break
+        try:
+            panel = [{"name": n, "role": "general expert"} for n in reg.resolve_panel(answer)]
+        except KeyError as exc:
+            console.print(f"[red]{exc}[/]")
+            continue
+        show_panel(reg, panel)
+    engine.set_panel(panel)
+
+
+def run_engine(engine: Engine) -> None:
+    try:
+        with engine.live_status():
+            solution = engine.run()
+    except RuntimeError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1)
+    state = engine.s.state
+    console.rule("Done")
+    console.print(f"Solution: {solution}")
+    console.print(f"Rounds: {state.get('rounds_done')}. Usage {engine.s.usage_line()}")
+
+
+@app.command()
+def new(
+    problem: Optional[str] = typer.Argument(None, help="The problem, as text."),
+    file: Optional[Path] = typer.Option(None, "--file", "-f", help="Read the problem from a file."),
+    experts: Optional[str] = typer.Option(None, "--experts", "-e", help="Preset or comma separated experts."),
+    moderator: Optional[str] = typer.Option(None, "--moderator", "-m"),
+    max_rounds: Optional[int] = typer.Option(None, "--max-rounds", "-r"),
+    budget: Optional[float] = typer.Option(None, "--budget", "-b", help="USD limit for priced calls."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Accept the proposed panel without asking."),
+    no_run: bool = typer.Option(False, "--no-run", help="Stop after framing and panel choice."),
+    cli: Optional[list[str]] = CliOpt,
+    registry: Optional[Path] = RegistryOpt,
+):
+    """Start a new session: frame the problem, pick a panel, run the debate."""
+    if file:
+        problem = file.read_text()
+    if not problem:
+        raise typer.BadParameter("Give the problem as text or with --file.")
+    reg = load_registry(registry)
+    st = reg.settings
+    settings = {
+        "moderator": moderator or st.moderator,
+        "max_rounds": max_rounds or st.max_rounds,
+        "budget_usd": budget if budget is not None else st.budget_usd,
+        "timeout_s": st.timeout_s,
+        "research_timeout_s": st.research_timeout_s,
+        "parallel": st.parallel,
+        "cli_profiles": parse_cli_profiles(cli),
+    }
+    reg.use_profiles(settings["cli_profiles"])
+    reg.expert(settings["moderator"])
+    session = Session.create(sessions_dir(), problem, settings)
+    console.print(f"Session: {session.root}")
+    engine = Engine(session, reg, console)
+    try:
+        with engine.live_status():
+            engine.frame()
+    except RuntimeError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1)
+    console.print(f"[dim]Problem statement: {session.p('problem.md')} (edit it before running if needed)[/]")
+    choose_panel(engine, reg, experts, yes)
+    if no_run:
+        console.print(f"Continue with: socrates run {session.root.name}")
+        return
+    run_engine(engine)
+
+
+@app.command()
+def run(
+    session: Optional[str] = typer.Argument(None, help="Session folder or name (default: latest)."),
+    experts: Optional[str] = typer.Option(None, "--experts", "-e", help="Replace the panel (only before research started)."),
+    max_rounds: Optional[int] = typer.Option(None, "--max-rounds", "-r"),
+    budget: Optional[float] = typer.Option(None, "--budget", "-b"),
+    yes: bool = typer.Option(False, "--yes", "-y"),
+    cli: Optional[list[str]] = CliOpt,
+    registry: Optional[Path] = RegistryOpt,
+):
+    """Run or resume a session. Finished steps are skipped."""
+    reg = load_registry(registry)
+    s = find_session(session)
+    if cli:
+        s.state["cli_profiles"] = {**(s.state.get("cli_profiles") or {}), **parse_cli_profiles(cli)}
+    if max_rounds:
+        s.state["max_rounds"] = max_rounds
+    if budget is not None:
+        s.state["budget_usd"] = budget
+    s.save()
+    engine = Engine(s, reg, console)
+    console.print(f"Session: {s.root}")
+    with engine.live_status():
+        engine.frame()
+    if experts or not s.state.get("panel"):
+        if s.p("research").exists() and experts:
+            raise typer.BadParameter("Research already started; the panel can no longer change.")
+        choose_panel(engine, reg, experts, yes)
+    else:
+        show_panel(reg, s.state["panel"])
+    run_engine(engine)
+
+
+@app.command()
+def status(session: Optional[str] = typer.Argument(None)):
+    """Show the state of a session."""
+    s = find_session(session)
+    st = s.state
+    console.print(f"[bold]{s.root.name}[/]  status: {st.get('status')}  rounds: {st.get('rounds_done')}"
+                  f"/{st.get('max_rounds')}  budget: ${st.get('cost_usd', 0):.2f} of ${st.get('budget_usd')}")
+    console.print(s.usage_line())
+    console.print("Panel: " + ", ".join(f"{m['name']} ({m.get('role', '')})" for m in st.get("panel", [])))
+    if st.get("decision"):
+        d = st["decision"]
+        verdict = "accepted" if d["accept"] else "best so far"
+        console.print(f"Round {d['round']}: {verdict} proposal {d['winner_label']} ({d['winner']}). {d.get('reason', '')}")
+    calls = []
+    if s.p("transcript.jsonl").exists():
+        calls = [json.loads(line) for line in s.p("transcript.jsonl").read_text().splitlines() if line]
+    failed = [c for c in calls if not c.get("produced")]
+    console.print(f"Agent calls: {len(calls)}, failed: {len(failed)}")
+    if calls:
+        table = Table(title="Usage per expert")
+        for col in ("expert", "calls", "time", "tokens", "cost"):
+            table.add_column(col, justify="left" if col in ("expert", "tokens") else "right")
+        per: dict[str, dict] = {}
+        for c in calls:
+            u = per.setdefault(c["expert"], {"calls": 0, "s": 0.0, "cost": None, "notional": None,
+                                             "tok": {"input": 0, "cached": 0, "output": 0, "reasoning": 0}})
+            u["calls"] += 1
+            u["s"] += c.get("duration_s") or 0
+            for key, field in (("cost", "cost_usd"), ("notional", "notional_cost_usd")):
+                if c.get(field) is not None:
+                    u[key] = (u[key] or 0) + c[field]
+            for k, v in (c.get("tokens") or {}).items():
+                u["tok"][k] = u["tok"].get(k, 0) + v
+        for name, u in per.items():
+            if u["cost"] is not None:
+                cost = f"${u['cost']:.2f}"
+            elif u["notional"] is not None:
+                cost = f"subscription (~${u['notional']:.2f} list)"
+            else:
+                cost = "subscription"
+            tokens = format_tokens(u["tok"]) if any(u["tok"].values()) else "-"
+            table.add_row(name, str(u["calls"]), f"{u['s'] / 60:.1f} min", tokens, cost)
+        console.print(table)
+    for c in failed[-5:]:
+        console.print(f"  [red]{c['phase']} {c['expert']}: {c.get('error')}[/]")
+    for f in ("problem.md", "library/index.md", "ledger.md", "solution.md"):
+        if s.p(f).exists():
+            console.print(f"  {s.p(f)}")
+
+
+@app.command()
+def note(text: str, session: Optional[str] = typer.Option(None, "--session", "-s")):
+    """Add a note for the panel; agents read it in every later step."""
+    s = find_session(session)
+    s.add_note(text)
+    console.print(f"Added to {s.p('notes.md')}")
+
+
+@app.command()
+def sessions():
+    """List sessions."""
+    base = sessions_dir()
+    for p in sorted(base.glob("*")):
+        if (p / "state.json").exists():
+            st = json.loads((p / "state.json").read_text())
+            console.print(f"{p.name}  [dim]{st.get('status')}, ${st.get('cost_usd', 0):.2f}[/]")
+
+
+@docs_app.command("get")
+def docs_get(
+    url: str,
+    folder: Optional[Path] = typer.Option(None, "--dir", help="Document folder (default: $SOCRATES_DOCS)."),
+):
+    """Download a document once for the panel and print the path of its text version."""
+    from .docs import get_doc
+
+    folder = folder or (Path(os.environ["SOCRATES_DOCS"]) if os.environ.get("SOCRATES_DOCS") else None)
+    if folder is None:
+        raise typer.BadParameter("No document folder: pass --dir or set SOCRATES_DOCS.")
+    entry = get_doc(folder, url)
+    if entry.get("status") != "ok":
+        typer.echo(f"Could not store {url}: {entry.get('error', entry.get('status'))}", err=True)
+        raise typer.Exit(1)
+    typer.echo(str(folder / entry["text"]))
+    if entry.get("file"):
+        typer.echo(f"original: {folder / entry['file']}", err=True)
+
+
+@docs_app.command("fetch")
+def docs_fetch(session: Optional[str] = typer.Argument(None)):
+    """Download all library sources of a session that are not stored yet."""
+    from .docs import fetch_library_docs
+
+    s = find_session(session)
+    ok, tried = fetch_library_docs(s.p("library"))
+    console.print(f"{ok} of {tried} new sources stored in {s.p('library', 'docs')}")
+
+
+@models_app.callback()
+def models(ctx: typer.Context, registry: Optional[Path] = RegistryOpt):
+    """List experts and presets."""
+    if ctx.invoked_subcommand:
+        return
+    reg = load_registry(registry)
+    table = Table(title="Experts")
+    for col in ("name", "via", "model", "family", "cost", "strengths"):
+        table.add_column(col)
+    for e in reg.experts.values():
+        binary = reg.cli_for(e).binary
+        via = e.cli if binary == e.cli else f"{e.cli} ({binary})"
+        table.add_row(e.name, via, e.model, e.family, e.cost, ", ".join(e.strengths))
+    console.print(table)
+    for name, members in reg.presets.items():
+        console.print(f"[bold]{name}[/]: {', '.join(members)}")
+    console.print(f"[dim]Moderator: {reg.settings.moderator}. Config: {', '.join(reg.sources)}[/]")
+
+
+@models_app.command("check")
+def models_check(registry: Optional[Path] = RegistryOpt):
+    """Check that CLIs are installed and model ids exist (no model calls, no cost)."""
+    reg = load_registry(registry)
+    problems = 0
+    used = {reg.cli_for(e).name for e in reg.experts.values()}
+    for name in sorted(used):
+        prof = reg.clis[name]
+        found = shutil.which(prof.binary)
+        console.print(f"cli {name}: {prof.binary} -> {found or '[red]not found[/]'}")
+        problems += not found
+    opencode_models: set[str] | None = None
+    oc = reg.clis.get("opencode")
+    if oc and shutil.which(oc.binary):
+        out = subprocess.run([oc.binary, "models"], capture_output=True, text=True,
+                             env=clean_env(oc.env), stdin=subprocess.DEVNULL, timeout=120)
+        opencode_models = set(out.stdout.split())
+    codex_cache = Path.home() / ".codex" / "models_cache.json"
+    codex_models = None
+    if codex_cache.exists():
+        try:
+            data = json.loads(codex_cache.read_text())
+            codex_models = {m.get("slug") for m in data.get("models", [])}
+        except (json.JSONDecodeError, AttributeError):
+            pass
+    for e in reg.experts.values():
+        kind = reg.cli_for(e).kind
+        known = opencode_models if kind == "opencode" else codex_models if kind == "codex" else None
+        if known is None:
+            status = "[dim]not checkable[/]"
+        elif e.model in known:
+            status = "[green]ok[/]"
+        else:
+            status = "[red]unknown model id[/]"
+            problems += 1
+        console.print(f"{e.name:16} {e.model:45} {status}")
+    if problems:
+        raise typer.Exit(1)

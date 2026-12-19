@@ -1,0 +1,172 @@
+# Socrates model registry.
+#
+# Every expert is one agent CLI plus a model. OpenAI models run through Codex and
+# Anthropic models through Claude Code (both use your subscriptions); every other
+# family runs through OpenCode.
+#
+# Strengths and prices were taken from the vendor descriptions and OpenRouter
+# pricing (USD per million tokens, input/output) on 2026-12-19. Edit freely: this
+# is your judgement, not ground truth.
+#
+# Cost tiers: subscription (Codex/Claude plan), low (output <= $5/M),
+# mid (<= $15/M), high (> $15/M).
+#
+# Local overrides go into socrates.local.yaml (or ~/.socrates/config.yaml) and are
+# merged on top of this file. A cli profile can use a wrapper binary or extra env, and
+# extra profiles can be picked per session with `--cli claude=<profile>`:
+#
+#   clis:
+#     claude:
+#       binary: claude-work
+#     claude-private:
+#       kind: claude
+#       env:
+#         CLAUDE_CONFIG_DIR: ~/.claude-private
+#         CLAUDE_SECURESTORAGE_CONFIG_DIR: ~/.claude-private
+
+defaults:
+  moderator: sol            # frames the problem, picks the panel, summarizes, synthesizes
+  max_rounds: 3             # review rounds; the area chair may accept earlier
+  budget_usd: 10            # USD for non-subscription experts (OpenCode); subscription calls are free here
+  timeout_s: 1200           # per agent call (safety net)
+  research_timeout_s: 3600  # research calls get longer (prompt asks for ~30 min)
+  parallel: 4
+
+clis:
+  codex: {}
+  claude: {}
+  opencode: {}
+
+presets:
+  balanced: [fable, astra, kimi, deepseek]
+  code: [astra, fable, kimi, grok]
+  research: [astra, gemini, kimi, fable]
+  max: [astra, fable, gemini, kimi, grok]
+  cheap: [luna, deepseek-flash, glm, qwen]
+
+experts:
+  # OpenAI via Codex
+  astra:
+    cli: codex
+    model: gpt-6.3-astra
+    effort: high
+    family: openai
+    cost: subscription
+    strengths: [hardest problems, agentic coding, engineering, professional work]
+    notes: OpenAI flagship.
+  sol:
+    cli: codex
+    model: gpt-6.2-sol
+    family: openai
+    cost: subscription
+    strengths: [coding, everyday work, fast]
+    notes: Good default moderator.
+  luna:
+    cli: codex
+    model: gpt-6-luna
+    family: openai
+    cost: subscription
+    strengths: [fast, cheap, simple tasks]
+
+  # Anthropic via Claude Code
+  fable:
+    cli: claude
+    model: claude-fable-5-2
+    family: anthropic
+    cost: subscription
+    strengths: [hardest technical work, reasoning, architecture, coding]
+    notes: Anthropic flagship.
+  opus:
+    cli: claude
+    model: claude-opus-5-5
+    family: anthropic
+    cost: subscription
+    strengths: [reasoning, large codebases, long-horizon agentic work]
+  sonnet:
+    cli: claude
+    model: claude-sonnet-5-5
+    family: anthropic
+    cost: subscription
+    strengths: [well-scoped features, bug fixing, fast]
+  fable-or:
+    cli: opencode
+    model: openrouter/anthropic/claude-fable-5.2
+    family: anthropic
+    cost: high
+    price: {in: 8.0, out: 40.0}
+    strengths: [hardest technical work, reasoning, architecture]
+    notes: Fable via OpenRouter, for when Claude Code is not logged in.
+
+  # Other families via OpenCode (OpenRouter)
+  kimi:
+    cli: opencode
+    model: openrouter/moonshotai/kimi-k3.1-pro
+    family: moonshot
+    cost: mid
+    price: {in: 0.21, out: 8.1}
+    strengths: [long-horizon agentic work, research, coding, 1M context]
+    notes: Open-weight flagship.
+  deepseek:
+    cli: opencode
+    model: openrouter/deepseek/deepseek-v4-pro-0813
+    family: deepseek
+    cost: low
+    price: {in: 0.66, out: 1.98}
+    strengths: [reasoning, math, algorithms, coding]
+  deepseek-flash:
+    cli: opencode
+    model: openrouter/deepseek/deepseek-v4.1-flash-1214
+    family: deepseek
+    cost: low
+    price: {in: 0.03, out: 0.75}
+    strengths: [very cheap, coding agents, parallel tool calls]
+  gemini:
+    cli: opencode
+    model: openrouter/google/gemini-4-argon
+    family: google
+    cost: high
+    price: {in: 4.0, out: 20.0}
+    strengths: [math, science, complex software engineering, deep reasoning]
+    notes: Google flagship reasoning model.
+  gemini-neon:
+    cli: opencode
+    model: openrouter/google/gemini-4-neon
+    family: google
+    cost: mid
+    price: {in: 3.0, out: 15.0}
+    strengths: [coding, agentic work, web tasks, fast]
+  grok:
+    cli: opencode
+    model: openrouter/x-ai/grok-4.7
+    family: xai
+    cost: mid
+    price: {in: 2.0, out: 6.0}
+    strengths: [long-running software engineering, verifies own work, knowledge work]
+  glm:
+    cli: opencode
+    model: openrouter/z-ai/glm-5.4
+    family: zhipu
+    cost: low
+    price: {in: 1.4, out: 4.4}
+    strengths: [reasoning, coding, vision]
+  qwen:
+    cli: opencode
+    model: openrouter/qwen/qwen4-max
+    family: alibaba
+    cost: low
+    price: {in: 1.43, out: 4.28}
+    strengths: [reasoning, multimodal, 1M context]
+  minimax:
+    cli: opencode
+    model: openrouter/minimax/minimax-m4
+    family: minimax
+    cost: low
+    price: {in: 0.8, out: 3.1}
+    strengths: [agentic workloads, software engineering, long-horizon tasks]
+  mistral:
+    cli: opencode
+    model: openrouter/mistralai/mistral-large-4-0
+    family: mistral
+    cost: low
+    price: {in: 0.7, out: 2.1}
+    strengths: [reasoning, coding, European provider]

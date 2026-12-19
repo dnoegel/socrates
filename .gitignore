@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.venv
+.pytest_cache/
+
+# Socrates: session output and local overrides (may contain accounts and paths)
+sessions/
+socrates.local.yaml
+
+# OS
+.DS_Store

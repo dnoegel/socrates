@@ -29,7 +29,7 @@ from rich.text import Text
 
 from . import prompts
 from .docs import fetch_library_docs
-from .adapters import Adapter, CallResult, Task, make_adapter
+from .adapters import Adapter, CallResult, Task, kill_running, make_adapter
 from .config import Expert, Registry
 
 AdapterFactory = Callable[[Expert, Registry, float], Adapter]
@@ -196,6 +196,7 @@ class Engine:
         self.console = console or Console()
         self.factory = factory
         self.running: dict[str, tuple[Task, float]] = {}
+        self.queued: list[str] = []  # "name:phase" of jobs waiting for a free slot
         self._running_lock = threading.Lock()
         registry.use_profiles(session.state.get("cli_profiles") or {})
 
@@ -227,6 +228,8 @@ class Engine:
         key = f"{name}:{task.phase}"
         with self._running_lock:
             self.running[key] = (task, time.time())
+            if key in self.queued:
+                self.queued.remove(key)
         try:
             result = adapter.run(task, self.settings["timeout_s"])
         finally:
@@ -291,6 +294,12 @@ class Engine:
             files = self._written_files(task, start) or "[dim]working...[/]"
             grid.add_row(Spinner("dots", style="yellow"), f"[cyan]{name}[/]", task.phase,
                          f"{elapsed // 60}:{elapsed % 60:02d}", files)
+        with self._running_lock:
+            waiting = list(self.queued)
+        for key in waiting:
+            name, phase = key.split(":", 1)
+            grid.add_row(Text("·", style="dim"), f"[dim]{name}[/]", f"[dim]{phase}[/]", "",
+                         "[dim]queued, starts when a slot is free[/]")
         footer = Text(f"  {self.s.usage_line()}", style="dim") if items else Text("")
         return Group(grid, footer)
 
@@ -307,8 +316,18 @@ class Engine:
     def parallel(self, jobs: list[tuple[str, Task]]) -> None:
         if not jobs:
             return
-        with ThreadPoolExecutor(max_workers=self.settings["parallel"]) as pool:
-            results = list(pool.map(lambda job: self.call(*job), jobs))
+        pool = ThreadPoolExecutor(max_workers=self.settings["parallel"])
+        with self._running_lock:
+            self.queued = [f"{name}:{task.phase}" for name, task in jobs]
+        try:
+            futures = [pool.submit(self.call, *job) for job in jobs]
+            results = [f.result() for f in futures]
+        except KeyboardInterrupt:
+            # Stop queued jobs and the running agents, else the pool waits for them.
+            pool.shutdown(wait=False, cancel_futures=True)
+            kill_running()
+            raise
+        pool.shutdown()
         cost = sum(r.cost_usd or 0 for r, (n, _) in zip(results, jobs)
                    if self.reg.expert(n).cost != "subscription")
         tokens = {"input": 0, "cached": 0, "output": 0, "reasoning": 0}
@@ -404,6 +423,8 @@ class Engine:
         for m in panel:
             self.reg.expert(m["name"])
         self.s.state["panel"] = panel
+        # Let the whole panel work at once; the setting is a floor, not a cap on the panel.
+        self.s.state["parallel"] = max(int(self.s.state.get("parallel", 4)), len(panel))
         self.s.state["status"] = "panel"
         self.s.save()
 

@@ -308,3 +308,39 @@ def test_context_snapshot_copies_gitignored_folder(tmp_path):
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     summary = snapshot([repo / "inputs" / "ctx"], tmp_path / "out")
     assert summary["files"] == 1 and (tmp_path / "out" / "ctx" / "a.md").exists()
+
+
+def test_kill_running_stops_agent_process_group(reg, tmp_path):
+    import threading, time
+    import socrates.adapters as ad
+
+    class Sleeper(ad.Adapter):
+        def command(self, task):
+            return ["sh", "-c", "sleep 30 & sleep 30"]  # child process in the same group
+
+        def parse(self, stdout, task):
+            return "", None, None, None
+
+    task = Task("x", "p", tmp_path, tmp_path / "o.md", tmp_path / "l.log")
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=Sleeper(reg.expert("a"), CliProfile("x", "fake", "x")).run(task, 60)))
+    start = time.monotonic()
+    t.start()
+    while not ad._RUNNING and time.monotonic() - start < 5:
+        time.sleep(0.05)
+    try:
+        assert ad.kill_running() == 1
+        t.join(5)
+        assert not t.is_alive() and time.monotonic() - start < 5 and not out["r"].ok
+    finally:
+        ad._STOPPING.clear()
+
+
+def test_parallel_covers_panel_and_queued_are_shown(tmp_path, reg):
+    from rich.console import Console
+    s, eng = start(tmp_path, reg, panel=("a", "b", "c"), parallel=2)
+    assert s.state["parallel"] == 3
+    eng.queued = ["b:research"]
+    out = Console(record=True, width=120)
+    out.print(eng._status())
+    assert "queued" in out.export_text()

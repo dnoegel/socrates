@@ -13,7 +13,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from .adapters import clean_env
+from .adapters import clean_env, kill_running
 from .context import snapshot
 from .config import Registry, load_registry
 from .engine import Engine, Session, format_tokens
@@ -96,6 +96,13 @@ def choose_panel(engine: Engine, reg: Registry, experts: str | None, yes: bool) 
     engine.set_panel(panel)
 
 
+def stopped(engine: Engine) -> None:
+    n = kill_running()
+    console.print(f"\n[yellow]Stopped[/] ({n} running agent(s) ended). "
+                  f"Resume with: socrates run {engine.s.root.name}")
+    raise typer.Exit(130)
+
+
 def run_engine(engine: Engine) -> None:
     try:
         with engine.live_status():
@@ -103,6 +110,8 @@ def run_engine(engine: Engine) -> None:
     except RuntimeError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(1)
+    except KeyboardInterrupt:
+        stopped(engine)
     state = engine.s.state
     console.rule("Done")
     console.print(f"Solution: {solution}")
@@ -165,6 +174,8 @@ def new(
     except RuntimeError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(1)
+    except KeyboardInterrupt:
+        stopped(engine)
     console.print(f"[dim]Problem statement: {session.p('problem.md')} (edit it before running if needed)[/]")
     choose_panel(engine, reg, experts, yes)
     if no_run:

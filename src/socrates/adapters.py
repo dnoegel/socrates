@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,6 +64,25 @@ def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+_RUNNING: set[int] = set()
+_RUNNING_LOCK = threading.Lock()
+_STOPPING = threading.Event()
+
+
+def kill_running() -> int:
+    """Stop all agent processes started by this Socrates process (used on Ctrl+C: agents run
+    in their own process groups, so the terminal's interrupt does not reach them)."""
+    _STOPPING.set()
+    with _RUNNING_LOCK:
+        pids = list(_RUNNING)
+    for pid in pids:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return len(pids)
+
+
 class Adapter:
     def __init__(self, expert: Expert, profile: CliProfile):
         self.expert = expert
@@ -90,10 +110,17 @@ class Adapter:
             )
         except FileNotFoundError:
             return CallResult(False, "", None, 0.0, f"binary not found: {cmd[0]}")
+        with _RUNNING_LOCK:
+            _RUNNING.add(proc.pid)
+        if _STOPPING.is_set():
+            kill_running()
         timeout_s = task.timeout_s or timeout_s
         timed_out = False
         try:
             stdout, stderr = proc.communicate(timeout=timeout_s)
+        except KeyboardInterrupt:
+            kill_running()
+            raise
         except subprocess.TimeoutExpired:
             timed_out = True
             try:
@@ -102,6 +129,9 @@ class Adapter:
                 pass
             stdout, stderr = proc.communicate()
             stdout, stderr = stdout or "", stderr or ""
+        finally:
+            with _RUNNING_LOCK:
+                _RUNNING.discard(proc.pid)
         duration = time.monotonic() - start
         task.log.write_text(stdout + "\n--- stderr ---\n" + stderr)
         try:

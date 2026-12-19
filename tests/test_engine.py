@@ -296,3 +296,15 @@ def test_context_reaches_prompts_and_permissions(tmp_path, reg):
     assert "Existing work" in eng.task("frame", "x", s.root / "o.md").prompt
     claude = ClaudeAdapter(reg.expert("a"), CliProfile("claude", "claude", "claude")).command(t)
     assert f"Read({s.p('context')}/**)" in claude[claude.index("--allowedTools") + 1]
+
+
+def test_context_snapshot_copies_gitignored_folder(tmp_path):
+    import subprocess
+    from socrates.context import snapshot
+    repo = tmp_path / "repo"
+    (repo / "inputs" / "ctx").mkdir(parents=True)
+    (repo / ".gitignore").write_text("inputs/\n")
+    (repo / "inputs" / "ctx" / "a.md").write_text("x")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    summary = snapshot([repo / "inputs" / "ctx"], tmp_path / "out")
+    assert summary["files"] == 1 and (tmp_path / "out" / "ctx" / "a.md").exists()

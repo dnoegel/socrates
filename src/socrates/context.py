@@ -21,7 +21,13 @@ MAX_TOTAL = 200 * 1024 * 1024
 
 
 def _git_files(folder: Path) -> list[Path] | None:
+    """Files git would track in folder, or None when git does not apply: not a repo, or the
+    folder itself is ignored (then the user clearly wants its contents anyway)."""
     try:
+        ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q", "."],
+                                 capture_output=True, timeout=30)
+        if ignored.returncode == 0:
+            return None
         out = subprocess.run(["git", "-C", str(folder), "ls-files", "-co", "--exclude-standard", "-z"],
                              capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
@@ -60,7 +66,7 @@ def snapshot(paths: list[Path], target: Path) -> dict:
         else:
             files = _git_files(src)
             how = "git ls-files"
-            if files is None:
+            if not files:  # not a repo, ignored folder, or nothing tracked
                 files, how = _walk_files(src), "folder walk"
             pairs = [(f, dest / f.relative_to(src)) for f in files if f.is_file()]
         sources.append({"path": str(src), "as": dest.name,

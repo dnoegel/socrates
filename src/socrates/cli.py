@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -19,8 +20,9 @@ from .config import Registry, load_registry
 from .engine import Engine, Session, format_tokens
 from . import runner
 
-app = typer.Typer(help="Socrates: let a panel of AI agents research and debate a hard problem.",
-                  no_args_is_help=True, add_completion=False)
+app = typer.Typer(help="Socrates: let a panel of AI agents research and debate a hard problem. "
+                       "Without a command it opens the app.",
+                  invoke_without_command=True, add_completion=False)
 models_app = typer.Typer(help="Inspect the model registry.", invoke_without_command=True)
 app.add_typer(models_app, name="models")
 docs_app = typer.Typer(help="Shared document store of a session.")
@@ -97,6 +99,31 @@ def choose_panel(engine: Engine, reg: Registry, experts: str | None, yes: bool) 
     engine.set_panel(panel)
 
 
+def launch_app(session: Path | None = None) -> None:
+    from .tui import SocratesApp
+
+    SocratesApp(sessions_dir(), session).run()
+
+
+def interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+@app.callback()
+def main_callback(ctx: typer.Context):
+    if ctx.invoked_subcommand is None:
+        if not interactive():
+            console.print(ctx.get_help())
+            raise typer.Exit()
+        launch_app()
+
+
+@app.command()
+def resume(session: Optional[str] = typer.Argument(None, help="Session folder or name (default: the list).")):
+    """Open the app on a session (or on the session list) to watch and steer it."""
+    launch_app(find_session(session).root if session else None)
+
+
 def detach_run(s: Session) -> None:
     runner.start(s.root)
     console.print(f"Running in the background. Follow with: tail -f {s.root / runner.LOG}\n"
@@ -143,6 +170,7 @@ def new(
     yes: bool = typer.Option(False, "--yes", "-y", help="Accept the proposed panel without asking."),
     no_run: bool = typer.Option(False, "--no-run", help="Stop after framing and panel choice."),
     detach: bool = typer.Option(False, "--detach", "-d", help="Run in the background after the panel is set."),
+    headless: bool = typer.Option(False, "--headless", help="Plain terminal output instead of the app."),
     context: Optional[list[Path]] = typer.Option(
         None, "--context", "-c",
         help="Existing work to build on: a file, folder or whole project (repeatable). "
@@ -183,6 +211,15 @@ def new(
                       f"({summary['bytes'] / 1e6:.1f} MB) copied to context/{skipped}")
     else:
         console.print("Mode: research from scratch (no --context given)")
+    if not (headless or no_run or detach) and interactive():
+        if experts:
+            reg.resolve_panel(experts)
+            session.state["experts"] = experts
+        session.state["auto_panel"] = yes
+        session.save()
+        runner.start(session.root)
+        launch_app(session.root)
+        return
     engine = Engine(session, reg, console)
     try:
         with engine.live_status():
@@ -211,11 +248,17 @@ def run(
     budget: Optional[float] = typer.Option(None, "--budget", "-b"),
     yes: bool = typer.Option(False, "--yes", "-y"),
     detach: bool = typer.Option(False, "--detach", "-d", help="Run in the background after the panel is set."),
+    headless: bool = typer.Option(False, "--headless", help="Plain terminal output instead of the app."),
     cli: Optional[list[str]] = CliOpt,
     registry: Optional[Path] = RegistryOpt,
 ):
     """Run or resume a session. Finished steps are skipped."""
-    if runner.is_running(find_session(session).root):
+    target = find_session(session)
+    app_mode = not (headless or detach) and interactive()
+    if runner.is_running(target.root):
+        if app_mode:
+            launch_app(target.root)
+            return
         raise typer.BadParameter("This session is already running in the background. "
                                  "Stop it first with: socrates stop")
     reg = load_registry(registry)
@@ -227,6 +270,18 @@ def run(
     if budget is not None:
         s.state["budget_usd"] = budget
     s.save()
+    if app_mode:
+        if experts:
+            if s.p("research").exists():
+                raise typer.BadParameter("Research already started; the panel can no longer change.")
+            s.state["panel"] = [{"name": n, "role": "general expert"} for n in reg.resolve_panel(experts)]
+        if registry:
+            s.state["registry"] = str(registry.resolve())
+        s.save()
+        if s.state.get("status") not in ("done", "awaiting_panel"):
+            runner.start(s.root)
+        launch_app(s.root)
+        return
     engine = Engine(s, reg, console)
     console.print(f"Session: {s.root}")
     with engine.live_status():

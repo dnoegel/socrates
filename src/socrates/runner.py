@@ -167,6 +167,11 @@ def serve(root: Path) -> int:
                                   for n in reg.resolve_panel(experts)])
             else:
                 panel, reasoning = engine.propose_panel()
+                if session.state.get("auto_panel"):
+                    engine.set_panel(panel)
+                    solution = engine.run()
+                    console.print(f"Done: {solution}")
+                    return 0
                 session.state["panel_proposal"] = {"panel": panel, "reasoning": reasoning}
                 session.state["status"] = "awaiting_panel"
                 session.save()

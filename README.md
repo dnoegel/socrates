@@ -65,25 +65,48 @@ git clone https://github.com/dnoegel/socrates.git
 cd socrates
 uv sync
 uv run socrates models check      # are the CLIs installed and the model ids valid? (free)
-uv run socrates new "How should we deduplicate 5 million products from different suppliers?"
+uv run socrates                   # open the app
 ```
 
-More commands:
+The app starts with your sessions and a field for a new problem. Describe what you want; the
+moderator drafts `problem.md` and asks back where the request is unclear. Refine it in a few
+turns, then press `ctrl+s` to start. The moderator proposes a panel, you confirm or change
+it, and the run begins.
+
+While a session runs you see every agent with its phase, time, number of sources and a one
+line status it keeps up to date ("what I am doing, current hunch"), the file it is writing
+rendered live, and the shared library with the sources several agents found independently on
+top. Keys: `n` note to all agents, `x` stop the run, `r` resume, `s` solution, `l` session
+list, `q` quit.
+
+Runs happen in a background process per session. Closing the app never stops a run; reopen it
+any time, from any terminal:
 
 ```bash
-uv run socrates models                                   # experts, presets, moderator
-uv run socrates new -f problem.md -e research -r 3 -b 15 # preset panel, 3 rounds, $15 budget
-uv run socrates note "Please also consider approach Y"   # read by the agents in later steps
-uv run socrates status                                   # progress, cost and tokens per expert
-uv run socrates run                                      # resume the latest session
-uv run socrates sessions
+uv run socrates resume            # pick a session; several can run at the same time
+uv run socrates list              # sessions with their state, as plain text
+uv run socrates stop [session]    # stop a run and all its agents
 ```
+
+Without the app (scripts, CI, no terminal):
+
+```bash
+uv run socrates new -f problem.md -e research -r 3 -b 15 -y --headless
+uv run socrates run --headless    # resume the latest session in the foreground
+uv run socrates run -d            # resume it in the background
+uv run socrates note "Please also consider approach Y"   # read by the agents in later steps
+uv run socrates status            # progress, cost and tokens per expert
+```
+
+Finished steps are skipped on resume, so an interrupted or failed session continues where it
+stopped.
 
 ### From scratch or building on existing work
 
 By default the panel researches from scratch: the experts only see your request. That is
 useful when you want an unbiased view. To build on what you already have, pass it with
-`--context` (repeatable): files, folders or a whole project.
+`--context` (repeatable) or in the context field of the app: files, folders or a whole
+project.
 
 ```bash
 uv run socrates new -f problem.md --context ../my-project --context notes/measurements.md
@@ -94,9 +117,6 @@ Socrates copies a read only snapshot into `<session>/context/` (git projects via
 are skipped and listed in `context/MANIFEST.md`). The moderator then frames the problem as
 the next step from that work, the experts research only what it leaves open and check its
 assumptions against the literature, and proposals reuse what is already built or measured.
-
-Finished steps are skipped on resume, so an interrupted or failed session continues where it
-stopped.
 
 ## Session folder
 
@@ -109,7 +129,8 @@ library/docs/                originals (.pdf, .html), text versions (.txt), inde
 proposals/v<N>-<expert>.md   proposals/mix-r<N>.md (combined proposals)
 rounds/r<N>/proposals/<A..>.md, reviews/, rebuttals/, rankings/, meta.md, meta.json
 private/<expert>/            blind working folders for research and first proposals
-logs/  transcript.jsonl  state.json
+logs/  transcript.jsonl  state.json  live.json  runner.log
+private/<expert>/.status/     the one line status each agent keeps
 ```
 
 Sessions are written to `./sessions/` (override with `SOCRATES_SESSIONS`).

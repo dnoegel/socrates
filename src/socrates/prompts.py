@@ -94,7 +94,13 @@ prototypes, notes, measurements) in {context}. Start with {context}/MANIFEST.md.
 Never modify files there. {focus}"""
 
 
-def frame(request: str) -> str:
+def frame(request: str, ask: bool = False) -> str:
+    questions = """
+Then write questions.md: at most 3 short questions to the user, only where the answer would
+change the problem statement noticeably (goal, constraints, success criteria, scope). Number
+them, one line each, in the language of the request. If nothing important is unclear, write
+exactly: none""" if ask else ""
+    only = "Only write problem.md and questions.md." if ask else "Only write problem.md."
     return f"""{COMMON}
 
 You are the MODERATOR. Your job now: turn the user's request into a precise problem
@@ -113,7 +119,8 @@ Write the file problem.md with these sections:
    (research areas, known algorithms, types of systems). Hints, not answers.
 5. Open questions: ambiguities the experts should resolve with reasonable assumptions.
 6. Out of scope.
-Keep it under 700 words. Only write problem.md."""
+Keep it under 700 words.{questions}
+{only}"""
 
 
 def panel(problem_file: str, registry_summary: str, size_hint: str) -> str:

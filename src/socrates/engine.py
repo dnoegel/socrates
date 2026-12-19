@@ -237,11 +237,13 @@ class Engine:
             self.running[key] = (task, time.time())
             if key in self.queued:
                 self.queued.remove(key)
+            self._write_live()
         try:
             result = adapter.run(task, self.settings["timeout_s"])
         finally:
             with self._running_lock:
                 self.running.pop(key, None)
+                self._write_live()
         fallback = False
         if not nonempty(task.expected) and result.text.strip() and task.expected.suffix == ".md":
             # The agent answered but did not write the file: keep its final message.
@@ -290,6 +292,19 @@ class Engine:
             if st.st_mtime >= since and st.st_size > 0:
                 seen[p.name] = st.st_size
         return ", ".join(f"{n} {s / 1024:.1f} KB" for n, s in sorted(seen.items()))
+
+    def _write_live(self) -> None:
+        """live.json: what runs and waits right now, for viewers in other processes.
+        Call with _running_lock held."""
+        data = {"updated": time.time(),
+                "running": [{"expert": k.split(":")[0], "phase": t.phase, "started": start,
+                             "cwd": str(t.cwd), "expected": str(t.expected)}
+                            for k, (t, start) in self.running.items()],
+                "queued": [{"expert": k.split(":")[0], "phase": k.split(":", 1)[1]}
+                           for k in self.queued]}
+        tmp = self.s.p("live.json.tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(self.s.p("live.json"))
 
     def agent_status(self, name: str, task: Task) -> str:
         """The agent's own one line status; changes are recorded in logs/status.jsonl."""
@@ -385,6 +400,7 @@ class Engine:
         pool = ThreadPoolExecutor(max_workers=self.settings["parallel"])
         with self._running_lock:
             self.queued = [f"{name}:{task.phase}" for name, task in jobs]
+            self._write_live()
         try:
             futures = [pool.submit(self.call, *job) for job in jobs]
             results = [f.result() for f in futures]
@@ -453,16 +469,34 @@ class Engine:
 
     # ---------------------------------------------------------------- setup
 
-    def frame(self) -> None:
+    def frame(self, ask: bool = False) -> None:
         if nonempty(self.s.p("problem.md")):
             return
         self.console.rule("Framing the problem")
         request = self.s.p("request.md").read_text()
-        self.call(self.moderator(), self.task("frame", prompts.frame(request), self.s.p("problem.md")))
+        self.call(self.moderator(), self.task("frame", prompts.frame(request, ask), self.s.p("problem.md")))
         if not nonempty(self.s.p("problem.md")):
             raise RuntimeError("The moderator did not produce problem.md. See logs/frame.log.")
         self.s.state["status"] = "framed"
         self.s.save()
+
+    def reframe(self, answer: str) -> None:
+        """Dialogue step before the session starts: add the user's answer to the request and
+        let the moderator rewrite problem.md (and its questions)."""
+        with self.s.p("request.md").open("a") as f:
+            f.write(f"\n\nClarification from the user:\n{answer.strip()}\n")
+        for name in ("problem.md", "questions.md"):
+            self.s.p(name).unlink(missing_ok=True)
+        self.frame(ask=True)
+
+    def questions(self) -> list[str]:
+        try:
+            text = self.s.p("questions.md").read_text().strip()
+        except OSError:
+            return []
+        if text.lower().strip(" .") in ("none", "keine", ""):
+            return []
+        return [line.strip() for line in text.splitlines() if line.strip()]
 
     def propose_panel(self, size_hint: str = "3 to 5") -> tuple[list[dict], str]:
         out = self.s.p("panel.json")

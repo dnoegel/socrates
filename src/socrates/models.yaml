@@ -122,12 +122,12 @@ experts:
     strengths: [very cheap, coding agents, parallel tool calls]
   gemini:
     cli: opencode
-    model: openrouter/google/gemini-4-argon
+    model: openrouter/google/gemini-4-carbon
     family: google
     cost: high
     price: {in: 4.0, out: 20.0}
-    strengths: [math, science, complex software engineering, deep reasoning]
-    notes: Google flagship reasoning model.
+    strengths: [complex reasoning, agentic work, long context, coding, science]
+    notes: Google frontier model (Nov 2026), ahead of Gemini 4 Argon on most benchmarks at the same price.
   gemini-neon:
     cli: opencode
     model: openrouter/google/gemini-4-neon

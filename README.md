@@ -46,8 +46,8 @@ conference. Different model families disagree more usefully than one model with 
    - **Evolve** (if nothing is accepted): the two best proposals are revised, and the
      best-ranked remaining expert writes a combined proposal from the strongest ideas. These
      compete in the next round.
-7. **Synthesis**: `solution.md` with recommendation, prior art, evidence, dissent and
-   further reading.
+7. **Synthesis**: `solution.md`, opening with a short summary and a concrete first step,
+   followed by the full recommendation, prior art, evidence, dissent and further reading.
 
 ## Requirements
 

@@ -351,7 +351,13 @@ and the final proposals:
 Final ranking:
 {ranking_table}
 
-Write solution.md for the user, based on the accepted (or best ranked) proposal:
+Write solution.md for the user, based on the accepted (or best ranked) proposal. Start with
+a short summary for a reader in a hurry, then the full detail. The summary adds a reading
+aid; it does not replace or shorten any of the sections after it.
+0. Summary (at most 12 lines, plain language, no formulas): what to do, the two or three
+   reasons why, the biggest open risk or dissent, and the first step: the smallest concrete
+   piece of the plan that can be built or tested within a few days and that tells the most
+   about whether the approach works. Take it from the plan; do not invent a new one.
 1. Recommendation: the solution, explained so it can be acted on.
 2. Prior art: what it builds on (papers, projects, systems) with URLs.
 3. Why: the key arguments and evidence, with source URLs.

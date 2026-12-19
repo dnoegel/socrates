@@ -137,7 +137,8 @@ remembered on resume.
 
 ## Costs
 
-Every call logs cost and tokens (input, cached, output, reasoning). The live status shows a
+Every call logs cost and tokens (input, cached, output, reasoning), including the sub-agent
+sessions an OpenCode expert starts (read via `opencode export`). The live status shows a
 running total, every phase ends with a summary line, and `socrates status` has a table per
 expert.
 
@@ -146,6 +147,9 @@ Experts with `cost: subscription` (Codex, Claude Code on a plan) are not charged
 other experts (OpenCode) are charged with the price they report and capped per call. The
 budget is checked before the proposal phase and before every round, so a run can overshoot by
 one phase.
+
+Agents may start sub-agents to research in parallel. That can be much more expensive: in one
+session a Kimi research call cost $0.40 itself and $3.71 for its five sub-agents.
 
 For orientation: a small one-round session with cheap models (GPT-6 Luna, DeepSeek V4.1
 Flash, Claude Sonnet 5.5) took about 10 minutes, cost $0.11 on OpenRouter plus subscription

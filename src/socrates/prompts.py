@@ -42,7 +42,8 @@ search results.
 Time budget: about 30 minutes, 45 at most. Depth beats breadth: 15 to 30 well-read sources
 are better than 80 skimmed ones. Write a first version of your files after roughly the first
 10 sources, then extend them, so nothing is lost if you are stopped. Stop when new searches
-stop changing your picture of the field. Do not start sub-agents."""
+stop changing your picture of the field. You may use sub-agents to research sub-questions in
+parallel; the time budget covers them too, and they are billed like you."""
 
 
 def docs_tool(cmd: str, docs: str) -> str:

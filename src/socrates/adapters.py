@@ -227,6 +227,55 @@ class OpenCodeAdapter(Adapter):
         env.setdefault("OPENCODE_ENABLE_EXA", "1")  # enables the websearch tool
         return env
 
+    def run(self, task: Task, timeout_s: int) -> CallResult:
+        self._sub_sessions: list[str] = []
+        result = super().run(task, timeout_s)
+        # Sub-agents run in their own sessions; their usage is not in the event stream.
+        sub_cost, sub_tokens = self.subagent_usage(self._sub_sessions, task)
+        if sub_cost or any(sub_tokens.values()):
+            base = result.tokens or make_tokens()
+            result.tokens = {k: base[k] + sub_tokens[k] for k in base}
+            result.cost_usd = (result.cost_usd or 0.0) + sub_cost
+        return result
+
+    def export(self, session_id: str, task: Task) -> dict | None:
+        out = task.log.with_name(f"{task.log.stem}.{session_id}.json")
+        try:
+            with out.open("w") as fh:  # to a file: large exports get cut off in a pipe
+                subprocess.run([self.profile.binary, "export", session_id], stdout=fh,
+                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                               env=self.env(task), timeout=120)
+            raw = out.read_text()
+            return json.loads(raw[raw.index("{"):])
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+
+    def subagent_usage(self, session_ids: list[str], task: Task, depth: int = 0) -> tuple[float, dict]:
+        cost, tok = 0.0, make_tokens()
+        for sid in dict.fromkeys(session_ids):
+            data = self.export(sid, task)
+            if not data:
+                continue
+            nested = []
+            for msg in data.get("messages") or []:
+                info = msg.get("info") or {}
+                cost += float(info.get("cost") or 0)
+                tk = info.get("tokens") or {}
+                cache = tk.get("cache") or {}
+                tok["input"] += (tk.get("input") or 0) + (cache.get("read") or 0) + (cache.get("write") or 0)
+                tok["cached"] += cache.get("read") or 0
+                tok["output"] += (tk.get("output") or 0) + (tk.get("reasoning") or 0)
+                tok["reasoning"] += tk.get("reasoning") or 0
+                for part in msg.get("parts") or []:
+                    sub = ((part.get("state") or {}).get("metadata") or {}).get("sessionId")
+                    if part.get("tool") == "task" and sub:
+                        nested.append(sub)
+            if nested and depth < 3:
+                c, t = self.subagent_usage(nested, task, depth + 1)
+                cost += c
+                tok = {k: tok[k] + t[k] for k in tok}
+        return cost, tok
+
     def parse(self, stdout, task):
         texts: list[str] = []
         cost = 0.0
@@ -253,6 +302,10 @@ class OpenCodeAdapter(Adapter):
                 )
             elif event.get("type") == "error":
                 error = str(event.get("error") or event)[:300]
+            if event.get("type") == "tool_use" and part.get("tool") == "task":
+                sub = ((part.get("state") or {}).get("metadata") or {}).get("sessionId")
+                if sub and hasattr(self, "_sub_sessions"):
+                    self._sub_sessions.append(sub)
         return (texts[-1] if texts else ""), cost, error, (tok if any(tok.values()) else None)
 
 

@@ -232,3 +232,24 @@ def test_docs_helpers():
     assert normalize_url("https://arxiv.org/abs/1706.03762v7") == "https://arxiv.org/pdf/1706.03762v7"
     title, text = html_to_text("<html><title>T</title><script>x()</script><p>Hello</p><p>World</p></html>")
     assert title == "T" and "Hello" in text and "x()" not in text
+
+
+def test_opencode_counts_subagent_sessions(reg, tmp_path, monkeypatch):
+    ad = OpenCodeAdapter(reg.expert("a"), CliProfile("opencode", "opencode", "opencode"))
+    exports = {
+        "ses_sub": {"messages": [
+            {"info": {"cost": 0.5, "tokens": {"input": 100, "output": 10, "cache": {"read": 0}}},
+             "parts": [{"tool": "task", "state": {"metadata": {"sessionId": "ses_nested"}}}]}]},
+        "ses_nested": {"messages": [{"info": {"cost": 0.25, "tokens": {"input": 50, "output": 5}}}]},
+    }
+    monkeypatch.setattr(ad, "export", lambda sid, task: exports.get(sid))
+    stream = "\n".join(json.dumps(e) for e in [
+        {"type": "tool_use", "part": {"tool": "task", "state": {"metadata": {"sessionId": "ses_sub"}}}},
+        {"type": "step_finish", "part": {"cost": 0.1, "tokens": {"input": 10, "output": 1}}},
+    ])
+    task = Task("x", "", tmp_path, tmp_path / "o.md", tmp_path / "l.log")
+    ad._sub_sessions = []
+    _, cost, _, _ = ad.parse(stream, task)
+    sub_cost, sub_tok = ad.subagent_usage(ad._sub_sessions, task)
+    assert abs(cost + sub_cost - 0.85) < 1e-9
+    assert sub_tok["input"] == 150 and sub_tok["output"] == 15

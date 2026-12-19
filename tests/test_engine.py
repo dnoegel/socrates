@@ -344,3 +344,32 @@ def test_parallel_covers_panel_and_queued_are_shown(tmp_path, reg):
     out = Console(record=True, width=120)
     out.print(eng._status())
     assert "queued" in out.export_text()
+
+
+def test_agent_status_is_shown_and_recorded(tmp_path, reg):
+    s, eng = start(tmp_path, reg)
+    d = eng.private("a")
+    t = eng.task("research", "x", d / "research.md", cwd=d, tag="a")
+    (d / ".status").mkdir()
+    (d / ".status" / "a.txt").write_text("Lese Paper zu Relighting, Tendenz: Einsetzen\n")
+    (d / "research.md").write_text("# R\n\n## Stand der Technik\n\n## Luecken\n")
+    (d / "sources.jsonl").write_text('{"url": "u", "title": "IC-Light"}\n')
+    assert eng.agent_status("a", t).startswith("Lese Paper")
+    assert eng.agent_status("a", t)  # unchanged: recorded once
+    summary = eng.content_summary(t)
+    assert "1 sources, latest: IC-Light" in summary and "Stand der Technik / Luecken" in summary
+    log = (s.root / "logs" / "status.jsonl").read_text().splitlines()
+    assert len(log) == 1 and json.loads(log[0])["expert"] == "a"
+
+
+def test_every_call_asks_for_a_status_line(tmp_path, reg):
+    seen = []
+
+    class Spy(FakeAdapter):
+        def run(self, task, timeout_s):
+            seen.append(task.prompt)
+            return super().run(task, timeout_s)
+
+    s, eng = start(tmp_path, reg, factory=lambda e, r, c: Spy(e, r.cli_for(e)))
+    eng.research()
+    assert seen and all(".status/" in p for p in seen)

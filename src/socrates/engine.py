@@ -16,7 +16,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -197,6 +197,7 @@ class Engine:
         self.factory = factory
         self.running: dict[str, tuple[Task, float]] = {}
         self.queued: list[str] = []  # "name:phase" of jobs waiting for a free slot
+        self._last_status: dict[str, str] = {}
         self._running_lock = threading.Lock()
         registry.use_profiles(session.state.get("cli_profiles") or {})
 
@@ -225,6 +226,11 @@ class Engine:
         subscription = expert.cost == "subscription"
         cap = None if subscription else max(1.0, min(10.0, self.remaining_budget()))
         adapter = self.factory(expert, self.reg, cap)
+        status_rel = prompts.STATUS_FILE.format(name=name)
+        status = task.cwd / status_rel
+        status.parent.mkdir(parents=True, exist_ok=True)
+        status.unlink(missing_ok=True)
+        task = replace(task, prompt=task.prompt + prompts.status_note(status_rel))
         key = f"{name}:{task.phase}"
         with self._running_lock:
             self.running[key] = (task, time.time())
@@ -273,7 +279,8 @@ class Engine:
         seen = {}
         candidates = [task.expected] + ([task.fallback] if task.fallback else [])
         if task.cwd != self.s.root and task.cwd.is_dir():
-            candidates += [p for p in task.cwd.iterdir() if p.is_file()]
+            inputs = {"request.md", "problem.md", "notes.md"}  # copied in, not written
+            candidates += [p for p in task.cwd.iterdir() if p.is_file() and p.name not in inputs]
         for p in candidates:
             try:
                 st = p.stat()
@@ -282,6 +289,50 @@ class Engine:
             if st.st_mtime >= since and st.st_size > 0:
                 seen[p.name] = st.st_size
         return ", ".join(f"{n} {s / 1024:.1f} KB" for n, s in sorted(seen.items()))
+
+    def agent_status(self, name: str, task: Task) -> str:
+        """The agent's own one line status; changes are recorded in logs/status.jsonl."""
+        try:
+            line = (task.cwd / prompts.STATUS_FILE.format(name=name)).read_text().strip()
+        except OSError:
+            return ""
+        line = " ".join(line.split())[:200]
+        key = f"{name}:{task.phase}"
+        if line and self._last_status.get(key) != line:
+            self._last_status[key] = line
+            self.s.p("logs").mkdir(exist_ok=True)
+            with self.s.p("logs", "status.jsonl").open("a") as f:
+                f.write(json.dumps({"ts": datetime.now().isoformat(timespec="seconds"),
+                                    "expert": name, "phase": task.phase, "status": line},
+                                   ensure_ascii=False) + "\n")
+        return line
+
+    def content_summary(self, task: Task) -> str:
+        """What the agent has produced so far, from its own files: sources and headings."""
+        parts = []
+        sources = [task.cwd / "sources.jsonl", task.cwd / "new_sources.jsonl"] \
+            if task.cwd != self.s.root else []
+        titles = []
+        for f in sources:
+            try:
+                for line in f.read_text().splitlines():
+                    try:
+                        titles.append(json.loads(line).get("title") or "")
+                    except (json.JSONDecodeError, AttributeError):
+                        pass
+            except OSError:
+                pass
+        if titles:
+            last = titles[-1][:60]
+            parts.append(f"{len(titles)} sources" + (f", latest: {last}" if last else ""))
+        try:
+            heads = [l.lstrip("#").strip() for l in task.expected.read_text().splitlines()
+                     if l.startswith("## ")]
+        except OSError:
+            heads = []
+        if heads:
+            parts.append("sections: " + " / ".join(h[:30] for h in heads[-4:]))
+        return " | ".join(parts)
 
     def _status(self) -> Group:
         grid = Table.grid(padding=(0, 2))
@@ -292,8 +343,15 @@ class Engine:
             name = key.split(":")[0]
             elapsed = int(now - start)
             files = self._written_files(task, start) or "[dim]working...[/]"
+            detail = Text.from_markup(files)
+            status = self.agent_status(name, task)
+            if status:
+                detail.append(f"\n{status}", style="italic")
+            summary = self.content_summary(task)
+            if summary:
+                detail.append(f"\n{summary}", style="dim")
             grid.add_row(Spinner("dots", style="yellow"), f"[cyan]{name}[/]", task.phase,
-                         f"{elapsed // 60}:{elapsed % 60:02d}", files)
+                         f"{elapsed // 60}:{elapsed % 60:02d}", detail)
         with self._running_lock:
             waiting = list(self.queued)
         for key in waiting:

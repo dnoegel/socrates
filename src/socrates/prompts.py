@@ -57,6 +57,20 @@ yourself. Documents already in the store are listed in {docs}/index.jsonl (field
 text); check it first."""
 
 
+STATUS_FILE = ".status/{name}.txt"
+
+
+def status_note(path: str) -> str:
+    """Appended to every task: a one line progress note the user sees live."""
+    return f"""
+
+Progress for the user: keep a one line status in {path} (create the folder if needed).
+Overwrite it whenever your focus changes, at least every 5 minutes: what you are doing now
+and your current hunch, at most 140 characters, in the language of request.md. Example:
+"Checking whether VLM judges catch physics errors; so far the evidence says rarely."
+It is only for the user's live view; do not mention it in your documents."""
+
+
 def context_note(context: str, phase: str) -> str:
     """Appended to every task when the user gave existing work (socrates new --context)."""
     focus = {
